@@ -1,0 +1,6 @@
+tmp/
+**/bin/
+**/obj/
+TestResults/
+artifacts/
+_apalache-out/

@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Quint.Net/Quint.Net.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Quint.Net.Tests/Quint.Net.Tests.csproj" />
+  </Folder>
+</Solution>

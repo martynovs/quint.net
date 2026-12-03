@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      QUINT_HOME: ${{ github.workspace }}/tmp/quint-home
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install Quint 0.35.0
+        run: npm install --global --no-audit --no-fund @informalsystems/quint@0.35.0
+
+      # The npm CLI otherwise looks up the Rust evaluator via GitHub's unauthenticated API.
+      - name: Install pinned Quint Rust evaluator
+        shell: pwsh
+        run: |
+          $version = 'v0.8.0' # evaluator required by Quint 0.35.0
+          $asset, $sha = switch ("$env:RUNNER_OS/$env:RUNNER_ARCH") {
+            'Linux/X64' {
+              'quint_evaluator-x86_64-unknown-linux-gnu.tar.gz', '774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51'
+            }
+            'macOS/ARM64' {
+              'quint_evaluator-aarch64-apple-darwin.tar.gz', 'cc016a73031f8717f7c7b9f2a54eb21b15d58b2a1f1ee7f1750a225e00a76672'
+            }
+            'macOS/X64' {
+              'quint_evaluator-x86_64-apple-darwin.tar.gz', '7d0bf5d2955ec1644025c9ff0fa97f4b50c158bf3167c55d0a882a3dee51efbb'
+            }
+            'Windows/X64' {
+              'quint_evaluator-x86_64-pc-windows-msvc.zip', 'fc15ed5776f1e3f140e3e6fa647d5ca9b017c62dce7a8435db709b192e3b1111'
+            }
+            default { throw "Unsupported evaluator platform: $env:RUNNER_OS/$env:RUNNER_ARCH" }
+          }
+          $directory = New-Item -ItemType Directory -Force -Path (Join-Path $env:QUINT_HOME "rust-evaluator-$version")
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "https://github.com/quint-co/quint/releases/download/evaluator/$version/$asset" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $sha) { throw "Wrong SHA-256 for $asset" }
+          if ($asset.EndsWith('.zip')) {
+            Expand-Archive -LiteralPath $archive -DestinationPath $directory.FullName
+          } else {
+            tar -xzf $archive -C $directory.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Test offline replay and live Quint integration
+        shell: pwsh
+        run: |
+          $env:QUINT_NET_TEST_EXECUTABLE = (Get-Command node).Source
+          $npmRoot = npm root --global
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QUINT_NET_TEST_SCRIPT = (Resolve-Path (Join-Path $npmRoot '@informalsystems/quint/dist/src/cli.js')).Path
+          dotnet test Quint.Net.slnx --configuration Release
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Verify the lease and escrow models
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p tmp/verify
+          cd tmp/verify
+          quint verify ../../examples/lease_queue/lease_queue.qnt --invariant fencingSafety --max-steps 7
+          quint verify ../../examples/escrow/escrow.qnt --invariant ledgerSafety --max-steps 6
+
+      - name: Build NuGet package
+        if: runner.os == 'Linux'
+        run: dotnet pack src/Quint.Net/Quint.Net.csproj --configuration Release --no-build --output artifacts/packages
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: quint-net-nuget
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
